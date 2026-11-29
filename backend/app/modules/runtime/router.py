@@ -1,6 +1,8 @@
 """HTTP/SSE routes for Agent Runtime execution, Playground, and Session history."""
 
 import json
+import math
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
@@ -13,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
+from app.core.rate_limit import InMemoryTokenBucketLimiter, RateLimiter
 from app.core.security import decrypt_secret
 from app.core.tenant import TenantContext
 from app.modules.agent_config import service as agent_service
@@ -29,10 +32,37 @@ from app.modules.runtime.tool_gateway import ToolGateway
 
 router = APIRouter(prefix="/runtime", tags=["runtime"])
 
+_default_rate_limiter = InMemoryTokenBucketLimiter()
+
 
 def get_model_gateway() -> ModelGateway:
     """FastAPI dependency returning a ModelGateway (overridable in tests)."""
     return ModelGateway()
+
+
+def get_rate_limiter() -> RateLimiter:
+    """FastAPI dependency returning the tenant rate limiter (overridable in tests/prod)."""
+    return _default_rate_limiter
+
+
+async def enforce_tenant_rate_limit(
+    tenant: TenantContext = Depends(get_current_tenant),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+) -> None:
+    """Enforce per-tenant QPS token-bucket limit, returning 429 with Retry-After on overflow."""
+    decision = await limiter.allow(
+        key=f"tenant:{tenant.tenant_id}:chat",
+        capacity=60.0,
+        refill_per_sec=10.0,
+        cost=1.0,
+    )
+    if not decision.allowed:
+        retry_after = max(1, math.ceil(decision.retry_after_seconds))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Tenant rate limit exceeded.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 class ChatRequest(BaseModel):
@@ -239,7 +269,11 @@ async def _run_chat_turn(
     )
 
 
-@router.post("/agents/{agent_id}/chat", response_model=None)
+@router.post(
+    "/agents/{agent_id}/chat",
+    response_model=None,
+    dependencies=[Depends(enforce_tenant_rate_limit)],
+)
 async def chat_with_release(
     agent_id: UUID,
     payload: ChatRequest,
@@ -261,6 +295,147 @@ async def chat_with_release(
         model_gateway=model_gateway,
         mcp_client=mcp_client,
     )
+
+
+class OpenAIChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class OpenAIChatRequest(BaseModel):
+    model: str  # "<agent_id>" or "<agent_id>@<release_id>"
+    messages: list[OpenAIChatMessage] = Field(min_length=1)
+    stream: bool = False
+
+
+@router.post(
+    "/openai/chat/completions",
+    response_model=None,
+    dependencies=[Depends(enforce_tenant_rate_limit)],
+)
+async def openai_chat_completions(
+    payload: OpenAIChatRequest,
+    tenant: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db_session),
+    model_gateway: ModelGateway = Depends(get_model_gateway),
+    mcp_client: RemoteMCPClient = Depends(get_mcp_client),
+) -> StreamingResponse | dict[str, Any]:
+    """OpenAI-compatible Chat Completions adapter targeting an Athena Agent Release."""
+    parts = payload.model.split("@", 1)
+    try:
+        agent_id = UUID(parts[0])
+        release_id = UUID(parts[1]) if len(parts) == 2 and parts[1] else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="model must be '<agent_id>' or '<agent_id>@<release_id>'",
+        ) from exc
+
+    user_msg = next(
+        (m.content for m in reversed(payload.messages) if m.role == "user"),
+        payload.messages[-1].content,
+    )
+    release = await agent_service.get_active_release(db, tenant, agent_id, release_id)
+    session = await _resolve_or_create_session(db, tenant, agent_id, release.id, None)
+    targets = await _resolve_model_targets(db, tenant, release.snapshot)
+    tool_gateway = await ToolGateway.from_snapshot(
+        db=db, tenant=tenant, snapshot=release.snapshot, mcp_client=mcp_client
+    )
+
+    trace_id = uuid4()
+    created_ts = int(time.time())
+    completion_id = f"chatcmpl-{trace_id.hex[:24]}"
+    tracer = TraceCollector(
+        tenant=tenant,
+        agent_id=agent_id,
+        trace_id=trace_id,
+        session_id=session.id,
+        release_id=release.id,
+        source="openai_api",
+        input_preview=user_msg,
+    )
+    engine = NativeReActEngine(model_gateway=model_gateway)
+    memory_store = DatabaseMemoryStore(db)
+    run_req = AgentRunRequest(
+        tenant=tenant,
+        agent_id=agent_id,
+        session_id=session.id,
+        trace_id=trace_id,
+        user_input=user_msg,
+        release_snapshot=release.snapshot,
+        max_steps=int(release.snapshot.get("max_steps", 12)),
+        stream=payload.stream,
+    )
+
+    if payload.stream:
+
+        async def _oai_sse() -> AsyncIterator[str]:
+            try:
+                async for ev in engine.execute_stream(
+                    run_req, targets, memory_store, tracer, tool_gateway=tool_gateway
+                ):
+                    if ev.event == "token":
+                        chunk = {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": payload.model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {"content": ev.data.get("delta", "")},
+                                    "finish_reason": None,
+                                }
+                            ],
+                        }
+                        yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                    elif ev.event == "done":
+                        final_chunk = {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": payload.model,
+                            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        }
+                        yield f"data: {json.dumps(final_chunk)}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                await tracer.flush_to_db(db)
+
+        return StreamingResponse(_oai_sse(), media_type="text/event-stream")
+
+    content_parts: list[str] = []
+    error_detail: str | None = None
+    async for ev in engine.execute_stream(
+        run_req, targets, memory_store, tracer, tool_gateway=tool_gateway
+    ):
+        if ev.event == "token":
+            content_parts.append(str(ev.data.get("delta") or ""))
+        elif ev.event == "error":
+            error_detail = str(ev.data.get("message") or "Runtime error")
+
+    await tracer.flush_to_db(db)
+    if error_detail is not None:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=error_detail)
+
+    return {
+        "id": completion_id,
+        "object": "chat.completion",
+        "created": created_ts,
+        "model": payload.model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "".join(content_parts)},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": tracer.prompt_tokens,
+            "completion_tokens": tracer.completion_tokens,
+            "total_tokens": tracer.prompt_tokens + tracer.completion_tokens,
+        },
+    }
 
 
 @router.post("/agents/{agent_id}/playground", response_model=None)
