@@ -1,5 +1,8 @@
 FROM python:3.12-slim AS builder
 
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ARG PIP_TRUSTED_HOST=mirrors.aliyun.com
+
 WORKDIR /build
 RUN pip install --no-cache-dir --upgrade pip
 COPY pyproject.toml README.md ./
