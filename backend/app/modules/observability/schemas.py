@@ -46,3 +46,17 @@ class TraceSummaryResponse(BaseModel):
 
 class TraceDetailResponse(TraceSummaryResponse):
     spans: list[TraceSpanResponse]
+
+
+class MetricsOverviewResponse(BaseModel):
+    total_traces: int
+    error_count: int
+    error_rate: float
+    avg_ttft_ms: float | None
+    p50_latency_ms: int
+    p95_latency_ms: int
+    p99_latency_ms: int
+    total_prompt_tokens: int
+    total_completion_tokens: int
+    total_tokens: int
+    estimated_cost_usd: float

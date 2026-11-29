@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenant import TenantContext
 from app.modules.observability.models import Trace, TraceSpan
+from app.modules.observability.pii import redact_pii
 
 
 @dataclass(slots=True)
@@ -109,8 +110,8 @@ class TraceCollector:
             total_latency_ms=self.total_latency_ms(),
             prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens,
-            input_preview=self.input_preview,
-            output_preview=self.output_preview[:500],
+            input_preview=redact_pii(self.input_preview),
+            output_preview=redact_pii(self.output_preview[:500]),
             error_message=self.error_message,
         )
         db.add(trace)

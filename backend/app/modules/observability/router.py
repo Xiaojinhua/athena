@@ -11,6 +11,7 @@ from app.core.tenant import TenantContext
 from app.modules.auth.deps import get_current_tenant
 from app.modules.observability.models import Trace, TraceSpan
 from app.modules.observability.schemas import (
+    MetricsOverviewResponse,
     TraceDetailResponse,
     TraceSpanResponse,
     TraceSummaryResponse,
@@ -19,10 +20,69 @@ from app.modules.observability.schemas import (
 router = APIRouter(prefix="/observability", tags=["observability"])
 
 
+def _percentile(sorted_values: list[int], pct: float) -> int:
+    if not sorted_values:
+        return 0
+    idx = min(len(sorted_values) - 1, max(0, int(round((pct / 100.0) * (len(sorted_values) - 1)))))
+    return sorted_values[idx]
+
+
 @router.get("/ping")
 async def observability_ping() -> dict[str, str]:
     """Health ping confirming observability router is mounted."""
     return {"module": "observability", "status": "ready"}
+
+
+@router.get("/metrics/overview", response_model=MetricsOverviewResponse)
+async def get_metrics_overview(
+    agent_id: UUID | None = Query(default=None),
+    source: str | None = Query(default=None),
+    tenant: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db_session),
+) -> MetricsOverviewResponse:
+    stmt = select(Trace).where(Trace.tenant_id == tenant.tenant_id)
+    if agent_id is not None:
+        stmt = stmt.where(Trace.agent_id == agent_id)
+    if source is not None:
+        stmt = stmt.where(Trace.source == source)
+
+    traces = list((await db.execute(stmt)).scalars().all())
+    total = len(traces)
+    if total == 0:
+        return MetricsOverviewResponse(
+            total_traces=0,
+            error_count=0,
+            error_rate=0.0,
+            avg_ttft_ms=None,
+            p50_latency_ms=0,
+            p95_latency_ms=0,
+            p99_latency_ms=0,
+            total_prompt_tokens=0,
+            total_completion_tokens=0,
+            total_tokens=0,
+            estimated_cost_usd=0.0,
+        )
+
+    errors = sum(1 for t in traces if t.status != "ok")
+    ttfts = [t.ttft_ms for t in traces if t.ttft_ms is not None]
+    latencies = sorted(t.total_latency_ms for t in traces)
+    prompt_tokens = sum(t.prompt_tokens for t in traces)
+    completion_tokens = sum(t.completion_tokens for t in traces)
+    cost = round(sum(t.estimated_cost_usd for t in traces), 6)
+
+    return MetricsOverviewResponse(
+        total_traces=total,
+        error_count=errors,
+        error_rate=round(errors / total, 4),
+        avg_ttft_ms=round(sum(ttfts) / len(ttfts), 2) if ttfts else None,
+        p50_latency_ms=_percentile(latencies, 50),
+        p95_latency_ms=_percentile(latencies, 95),
+        p99_latency_ms=_percentile(latencies, 99),
+        total_prompt_tokens=prompt_tokens,
+        total_completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+        estimated_cost_usd=cost,
+    )
 
 
 @router.get("/traces", response_model=list[TraceSummaryResponse])
