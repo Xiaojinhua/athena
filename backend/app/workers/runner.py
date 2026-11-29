@@ -19,7 +19,9 @@ logger = logging.getLogger("athena.worker")
 
 async def run_worker() -> None:
     """Start async consumer loops for platform background streams."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     logger.info(
         "Athena async worker initialized for streams: %s, %s, %s",
         STREAM_KNOWLEDGE_INGEST,
