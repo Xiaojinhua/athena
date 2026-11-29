@@ -1,10 +1,16 @@
-# Athena Web Console (Frontend)
+# Athena Web Console (Next.js + TypeScript)
 
-本目录预留给 Web 控制台前端工程（规划技术栈：**Next.js + React + TypeScript + Tailwind CSS + shadcn/ui**）。
+基于 **Next.js 15 + React 19 + TypeScript + Tailwind CSS v4** 构建的 Athena 平台控制台，支持：
+- 登录 / 注册（自动关联个人 `tenant_id` 工作空间）
+- 监控大盘（总请求数、错误率、P95 延迟、Token 消耗）
+- Agent 管理与 **SSE 流式 Playground**（实时展示 Token 流与 Tool Call 事件）
+- 资产中心（Skills、知识库、Remote MCP Servers）
+- 可观测性 Trace 列表（已自动 PII 脱敏）
 
-计划包含页面：
-- 登录与 API Key 管理
-- Agent 配置与 Playground 流式调试台（支持多模型/多版本对比）
-- 资产中心（Skills、知识库文档上传与检索调试、MCP 管理）
-- 评测中心（数据集、批量评测与多版本对比报告）
-- 可观测性中心（Trace 树状视图、TTFT/P99/Token 成本监控）
+## 本地启动
+
+```bash
+cd frontend
+npm install
+NEXT_PUBLIC_API_BASE=http://localhost:8000/api/v1 npm run dev
+```
