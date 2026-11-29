@@ -13,6 +13,9 @@ from app.core.database import Base
 
 # Import all ORM models so Base.metadata registers every table
 from app.modules.agent_config import models as _agent_config_models  # noqa: F401
+from app.modules.assets.knowledge import models as _knowledge_models  # noqa: F401
+from app.modules.assets.mcp import models as _mcp_models  # noqa: F401
+from app.modules.assets.skills import models as _skills_models  # noqa: F401
 from app.modules.auth import models as _auth_models  # noqa: F401
 from app.modules.observability import models as _obs_models  # noqa: F401
 from app.modules.runtime import models as _runtime_models  # noqa: F401

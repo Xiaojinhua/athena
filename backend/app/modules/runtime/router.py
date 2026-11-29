@@ -16,6 +16,8 @@ from app.core.database import get_db_session
 from app.core.security import decrypt_secret
 from app.core.tenant import TenantContext
 from app.modules.agent_config import service as agent_service
+from app.modules.assets.mcp.client import RemoteMCPClient
+from app.modules.assets.mcp.router import get_mcp_client
 from app.modules.auth.deps import get_current_tenant
 from app.modules.observability.tracer import TraceCollector
 from app.modules.runtime.engine import AgentRunRequest
@@ -23,6 +25,7 @@ from app.modules.runtime.memory import DatabaseMemoryStore
 from app.modules.runtime.model_gateway import ModelGateway, ModelTarget
 from app.modules.runtime.models import Session, SessionMessage
 from app.modules.runtime.native_engine import NativeReActEngine
+from app.modules.runtime.tool_gateway import ToolGateway
 
 router = APIRouter(prefix="/runtime", tags=["runtime"])
 
@@ -153,6 +156,7 @@ async def _run_chat_turn(
     payload: ChatRequest,
     source: str,
     model_gateway: ModelGateway,
+    mcp_client: RemoteMCPClient,
 ) -> StreamingResponse | ChatResponse:
     session = await _resolve_or_create_session(
         db=db,
@@ -162,6 +166,12 @@ async def _run_chat_turn(
         session_id=payload.session_id,
     )
     targets = await _resolve_model_targets(db, tenant, snapshot)
+    tool_gateway = await ToolGateway.from_snapshot(
+        db=db,
+        tenant=tenant,
+        snapshot=snapshot,
+        mcp_client=mcp_client,
+    )
 
     trace_id = uuid4()
     tracer = TraceCollector(
@@ -191,7 +201,9 @@ async def _run_chat_turn(
 
         async def _sse_generator() -> AsyncIterator[str]:
             try:
-                async for ev in engine.execute_stream(run_req, targets, memory_store, tracer):
+                async for ev in engine.execute_stream(
+                    run_req, targets, memory_store, tracer, tool_gateway=tool_gateway
+                ):
                     yield f"event: {ev.event}\ndata: {json.dumps(ev.data, ensure_ascii=False)}\n\n"
             finally:
                 await tracer.flush_to_db(db)
@@ -200,7 +212,9 @@ async def _run_chat_turn(
 
     content_parts: list[str] = []
     error_detail: str | None = None
-    async for ev in engine.execute_stream(run_req, targets, memory_store, tracer):
+    async for ev in engine.execute_stream(
+        run_req, targets, memory_store, tracer, tool_gateway=tool_gateway
+    ):
         if ev.event == "token":
             content_parts.append(str(ev.data.get("delta") or ""))
         elif ev.event == "error":
@@ -232,6 +246,7 @@ async def chat_with_release(
     tenant: TenantContext = Depends(get_current_tenant),
     db: AsyncSession = Depends(get_db_session),
     model_gateway: ModelGateway = Depends(get_model_gateway),
+    mcp_client: RemoteMCPClient = Depends(get_mcp_client),
 ) -> StreamingResponse | ChatResponse:
     """Execute a turn against an immutable Agent Release (production endpoint)."""
     release = await agent_service.get_active_release(db, tenant, agent_id, payload.release_id)
@@ -244,6 +259,7 @@ async def chat_with_release(
         payload=payload,
         source="api",
         model_gateway=model_gateway,
+        mcp_client=mcp_client,
     )
 
 
@@ -254,6 +270,7 @@ async def playground_chat(
     tenant: TenantContext = Depends(get_current_tenant),
     db: AsyncSession = Depends(get_db_session),
     model_gateway: ModelGateway = Depends(get_model_gateway),
+    mcp_client: RemoteMCPClient = Depends(get_mcp_client),
 ) -> StreamingResponse | ChatResponse:
     """Execute a turn against the Agent's current mutable draft_config."""
     agent = await agent_service.get_agent(db, tenant, agent_id)
@@ -267,6 +284,7 @@ async def playground_chat(
         payload=payload,
         source="playground",
         model_gateway=model_gateway,
+        mcp_client=mcp_client,
     )
 
 
