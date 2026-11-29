@@ -91,6 +91,7 @@ python -m app.workers.runner
 ## 文档索引
 
 - [架构设计文档](docs/architecture.md)
+- [Agent Runtime 核心设计文档](docs/runtime-design.md)
 - [数据库 Schema 设计](docs/database-schema.md)
 - [API 与流式协议设计](docs/api-design.md)
 - [分阶段实施路线图](docs/roadmap.md)
