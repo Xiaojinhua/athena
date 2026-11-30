@@ -88,6 +88,13 @@ class ModelGateway:
         max_tokens: int,
         tools: list[dict[str, Any]] | None,
     ) -> AsyncIterator[LLMStreamChunk]:
+        if target.provider_type == "demo_mock":
+            async for chunk in self._stream_demo_mock(
+                target=target, messages=messages, tools=tools
+            ):
+                yield chunk
+            return
+
         url = f"{target.base_url.rstrip('/')}/chat/completions"
         headers = {
             "Authorization": f"Bearer {target.api_key}",
@@ -160,3 +167,87 @@ class ModelGateway:
                         completion_tokens=int(usage.get("completion_tokens") or 0),
                         model_used=target.model_name,
                     )
+
+    async def _stream_demo_mock(
+        self,
+        target: ModelTarget,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+    ) -> AsyncIterator[LLMStreamChunk]:
+        """Built-in offline/guest ReAct simulator for URL ?demo=1 trial sessions."""
+        last_user_idx = -1
+        last_user_text = ""
+        for idx, msg in enumerate(messages):
+            if msg.get("role") == "user":
+                last_user_idx = idx
+                last_user_text = str(msg.get("content") or "").strip()
+
+        turn_tool_outputs: list[str] = []
+        if last_user_idx >= 0:
+            for msg in messages[last_user_idx + 1 :]:
+                if msg.get("role") == "tool":
+                    turn_tool_outputs.append(str(msg.get("content") or ""))
+
+        tool_names = {
+            str((t.get("function") or {}).get("name") or "")
+            for t in (tools or [])
+            if isinstance(t, dict)
+        }
+
+        if "search_knowledge" in tool_names and not turn_tool_outputs and last_user_text:
+            args_json = json.dumps({"query": last_user_text, "top_k": 3}, ensure_ascii=False)
+            yield LLMStreamChunk(
+                tool_calls_delta=[
+                    {
+                        "index": 0,
+                        "id": "call_demo_rag_1",
+                        "type": "function",
+                        "function": {"name": "search_knowledge", "arguments": args_json},
+                    }
+                ],
+                model_used=target.model_name,
+            )
+            await asyncio.sleep(0.03)
+            yield LLMStreamChunk(
+                finish_reason="tool_calls",
+                prompt_tokens=max(16, len(last_user_text) // 2 + 24),
+                completion_tokens=18,
+                model_used=target.model_name,
+            )
+            return
+
+        rag_summary = ""
+        if turn_tool_outputs:
+            first_out = turn_tool_outputs[0]
+            try:
+                parsed = json.loads(first_out)
+                results = parsed.get("results") or []
+                if results:
+                    snippet = str(results[0].get("content") or "").strip().replace("\n", " ")
+                    rag_summary = f"\n\n### 知识库检索命中\n- 摘要：{snippet[:180]}"
+            except (json.JSONDecodeError, TypeError, AttributeError):
+                rag_summary = f"\n\n### 工具返回\n- {first_out[:180]}"
+
+        reply = (
+            f"已收到你的测试消息：**{last_user_text or '你好'}**\n\n"
+            f"当前由 **Athena 内置体验网关 (`{target.model_name}`)** 提供免密 ReAct 推理演示"
+            f"{rag_summary}\n\n"
+            "你可以继续体验：\n"
+            "1. 在左侧/中间栏修改 System Prompt 与 `{{变量}}` 并实时测试。\n"
+            "2. 在「模型供应商」配置你自己的 OpenAI / DeepSeek / 通义千问 Key 切换为真实模型调用。"
+        )
+
+        chunk_size = 18
+        for start in range(0, len(reply), chunk_size):
+            await asyncio.sleep(0.015)
+            yield LLMStreamChunk(
+                delta_text=reply[start : start + chunk_size],
+                model_used=target.model_name,
+            )
+
+        yield LLMStreamChunk(
+            finish_reason="stop",
+            prompt_tokens=max(24, len(last_user_text) + 40),
+            completion_tokens=max(20, len(reply) // 2),
+            model_used=target.model_name,
+        )

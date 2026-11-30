@@ -18,6 +18,7 @@ from app.modules.agent_config.schemas import (
     AgentCreateRequest,
     AgentUpdateRequest,
     ModelProviderCreateRequest,
+    ModelProviderUpdateRequest,
     PromptVersionCreateRequest,
     ReleaseCreateRequest,
 )
@@ -70,6 +71,42 @@ async def get_model_provider(
             status_code=status.HTTP_404_NOT_FOUND, detail="Model provider not found."
         )
     return provider
+
+
+async def update_model_provider(
+    db: AsyncSession,
+    tenant: TenantContext,
+    provider_id: UUID,
+    payload: ModelProviderUpdateRequest,
+) -> ModelProvider:
+    provider = await get_model_provider(db, tenant, provider_id)
+    if payload.name is not None:
+        provider.name = payload.name.strip()
+    if payload.provider_type is not None:
+        provider.provider_type = payload.provider_type
+    if payload.base_url is not None:
+        provider.base_url = payload.base_url.rstrip("/")
+    if payload.api_key is not None and payload.api_key.strip():
+        clean_key = payload.api_key.strip()
+        provider.encrypted_api_key = encrypt_secret(clean_key)
+        provider.masked_api_key = mask_secret(clean_key)
+    if payload.default_models is not None:
+        provider.default_models = payload.default_models
+    if payload.rate_limit_rpm is not None:
+        provider.rate_limit_rpm = payload.rate_limit_rpm
+    if payload.rate_limit_tpm is not None:
+        provider.rate_limit_tpm = payload.rate_limit_tpm
+    await db.commit()
+    await db.refresh(provider)
+    return provider
+
+
+async def delete_model_provider(
+    db: AsyncSession, tenant: TenantContext, provider_id: UUID
+) -> None:
+    provider = await get_model_provider(db, tenant, provider_id)
+    provider.is_active = False
+    await db.commit()
 
 
 async def create_agent(
@@ -140,6 +177,12 @@ async def update_agent(
     await db.commit()
     await db.refresh(agent)
     return agent
+
+
+async def delete_agent(db: AsyncSession, tenant: TenantContext, agent_id: UUID) -> None:
+    agent = await get_agent(db, tenant, agent_id)
+    agent.status = "deleted"
+    await db.commit()
 
 
 async def create_prompt_version(

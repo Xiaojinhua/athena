@@ -2,9 +2,10 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.tenant import TenantContext
 from app.modules.auth import service
@@ -14,6 +15,7 @@ from app.modules.auth.schemas import (
     ApiKeyCreateResponse,
     ApiKeyResponse,
     AuthTokenResponse,
+    DemoSessionRequest,
     LoginRequest,
     RegisterRequest,
     UserProfile,
@@ -42,6 +44,20 @@ async def login(
     db: AsyncSession = Depends(get_db_session),
 ) -> AuthTokenResponse:
     return await service.login_user(db, payload)
+
+
+@router.post("/demo-session", response_model=AuthTokenResponse)
+async def demo_session(
+    payload: DemoSessionRequest | None = None,
+    db: AsyncSession = Depends(get_db_session),
+) -> AuthTokenResponse:
+    """Issue a guest workspace JWT when demo mode is enabled on the server."""
+    if not get_settings().enable_demo_mode:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo mode is disabled by server configuration.",
+        )
+    return await service.provision_demo_session(db, payload or DemoSessionRequest())
 
 
 @router.get("/me", response_model=UserProfile)

@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     runtime_default_timeout_seconds: int = 120
     runtime_tool_timeout_seconds: int = 30
 
+    # Guest / Demo mode switch
+    enable_demo_mode: bool = True
+
 
 @lru_cache
 def get_settings() -> Settings:

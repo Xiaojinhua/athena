@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db_session
@@ -14,6 +14,7 @@ from app.modules.agent_config.schemas import (
     AgentUpdateRequest,
     ModelProviderCreateRequest,
     ModelProviderResponse,
+    ModelProviderUpdateRequest,
     PromptVersionCreateRequest,
     PromptVersionResponse,
     ReleaseCreateRequest,
@@ -54,6 +55,27 @@ async def list_providers(
 ) -> list[ModelProviderResponse]:
     providers = await service.list_model_providers(db, tenant)
     return [ModelProviderResponse.model_validate(p) for p in providers]
+
+
+@router.patch("/model-providers/{provider_id}", response_model=ModelProviderResponse)
+async def update_provider(
+    provider_id: UUID,
+    payload: ModelProviderUpdateRequest,
+    tenant: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db_session),
+) -> ModelProviderResponse:
+    provider = await service.update_model_provider(db, tenant, provider_id, payload)
+    return ModelProviderResponse.model_validate(provider)
+
+
+@router.delete("/model-providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_provider(
+    provider_id: UUID,
+    tenant: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db_session),
+) -> Response:
+    await service.delete_model_provider(db, tenant, provider_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # --- Agents ---
@@ -97,6 +119,16 @@ async def update_agent(
 ) -> AgentResponse:
     agent = await service.update_agent(db, tenant, agent_id, payload)
     return AgentResponse.model_validate(agent)
+
+
+@router.delete("/agents/{agent_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_agent(
+    agent_id: UUID,
+    tenant: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db_session),
+) -> Response:
+    await service.delete_agent(db, tenant, agent_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # --- Prompt Versions ---

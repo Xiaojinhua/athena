@@ -17,6 +17,10 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class DemoSessionRequest(BaseModel):
+    client_id: str | None = Field(default=None, max_length=64)
+
+
 class UserProfile(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

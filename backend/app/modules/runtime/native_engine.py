@@ -95,7 +95,16 @@ class NativeReActEngine:
         raw_prompt = str(
             request.release_snapshot.get("system_prompt") or "You are a helpful AI assistant."
         )
-        system_prompt = render_prompt_template(raw_prompt, request.variables)
+        merged_variables: dict[str, Any] = {}
+        raw_schema = request.release_snapshot.get("variables_schema")
+        if isinstance(raw_schema, dict):
+            for var_name, spec in raw_schema.items():
+                if isinstance(spec, dict) and spec.get("default_value") not in (None, ""):
+                    merged_variables[var_name] = spec["default_value"]
+        for var_name, val in request.variables.items():
+            if val not in (None, ""):
+                merged_variables[var_name] = val
+        system_prompt = render_prompt_template(raw_prompt, merged_variables)
         if tool_gateway is not None:
             skill_catalog = tool_gateway.build_skill_catalog_prompt()
             if skill_catalog:
